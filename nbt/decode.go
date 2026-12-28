@@ -225,6 +225,7 @@ func (d *Decoder) unmarshalTag(val reflect.Value, t tagType, tagName string) err
 		if err != nil {
 			return err
 		}
+		value = noNaN(value)
 		switch {
 		case k == reflect.Float32:
 			val.SetFloat(float64(value))
@@ -238,6 +239,7 @@ func (d *Decoder) unmarshalTag(val reflect.Value, t tagType, tagName string) err
 		if err != nil {
 			return err
 		}
+		value = noNaN(value)
 		switch {
 		case k == reflect.Float64:
 			val.SetFloat(value)
@@ -422,8 +424,8 @@ func (d *Decoder) unmarshalTag(val reflect.Value, t tagType, tagName string) err
 				}
 			}
 			val.Set(v)
-			d.depth--
 		}
+		d.depth--
 
 	case tagStruct:
 		d.depth++
@@ -527,7 +529,7 @@ func (d *Decoder) populateFields(val reflect.Value, m map[string]reflect.Value) 
 			d.populateFields(field, m)
 			continue
 		}
-		if tag, ok := fieldType.Tag.Lookup("nbt"); ok {
+		if tag, ok := fieldType.Tag.Lookup(structTag); ok {
 			if tag == "-" {
 				continue
 			}

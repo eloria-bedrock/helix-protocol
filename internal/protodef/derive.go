@@ -4,6 +4,8 @@ import (
 	"go/ast"
 	"go/constant"
 	"go/token"
+	"go/types"
+	"strings"
 )
 
 // fact is what is known about a value that is not read but set from constants.
@@ -141,6 +143,24 @@ func (g *gen) recordArms(src string, arms []arm, results []*scope, sc *scope) {
 	g.recordValues(src, keys, sc)
 }
 
+// tableValues notes the words an enumname.Table takes when c looks one up with its Value.
+func (g *gen) tableValues(c *ast.CallExpr, f *ast.SelectorExpr, e *env, sc *scope) {
+	fn, ok := g.p.info.Uses[f.Sel].(*types.Func)
+	if !ok || len(c.Args) != 1 || !strings.HasSuffix(fn.FullName(), tableType+").Value") {
+		return
+	}
+	table, ok := g.place(f.X, e)
+	if !ok {
+		return
+	}
+	if word, ok := g.place(c.Args[0], e); ok {
+		g.recordValues(word, g.p.tables[strings.TrimPrefix(table, globalPlace)], sc)
+	}
+}
+
+// globalPlace starts the place of a package's variable.
+const globalPlace = "G:"
+
 // recordValues notes that the field at src only takes the values keys: the Reader
 // rejects every other. ProtoDef cannot say so; the test uses it to make values the
 // Reader accepts.
@@ -149,7 +169,7 @@ func (g *gen) recordValues(src string, keys []string, sc *scope) {
 		return
 	}
 	for _, k := range keys {
-		if k == "true" || k == "false" {
+		if k == keyTrue || k == keyFalse {
 			return
 		}
 	}

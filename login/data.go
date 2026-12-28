@@ -281,9 +281,9 @@ type ClientData struct {
 	ClaimOrder []string `json:"-"`
 }
 
-// clientDataClaimOrder follows the order used by the vanilla Bedrock client. JSON object order does not
+// clientDataClaimNames follows the order used by the vanilla Bedrock client. JSON object order does not
 // affect decoding, but retaining it keeps generated client-data JWTs byte-compatible with vanilla.
-var clientDataClaimOrder = []string{
+var clientDataClaimNames = []string{
 	"AnimatedImageData",
 	"ArmSize",
 	"CapeData",
@@ -338,7 +338,7 @@ var clientDataClaimOrder = []string{
 	"Nonce",
 }
 
-var optionalClientDataClaims = []string{
+var optionalClaimNames = []string{
 	"PlatformUserId",
 	"PlayFabId",
 	"ThirdPartyNameOnly",
@@ -381,7 +381,7 @@ func (data ClientData) MarshalJSON() ([]byte, error) {
 		delete(fields, name)
 		written = true
 	}
-	order := clientDataClaimOrder
+	order := clientDataClaimNames
 	preservePresence := data.ClaimOrder != nil
 	if preservePresence {
 		order = data.ClaimOrder
@@ -390,7 +390,7 @@ func (data ClientData) MarshalJSON() ([]byte, error) {
 		writeField(name)
 	}
 	if preservePresence {
-		for _, name := range optionalClientDataClaims {
+		for _, name := range optionalClaimNames {
 			writeField(name)
 		}
 	}
@@ -427,8 +427,8 @@ func (data *ClientData) UnmarshalJSON(encoded []byte) error {
 	if err := json.Unmarshal(encoded, &fields); err != nil {
 		return err
 	}
-	known := make(map[string]struct{}, len(clientDataClaimOrder))
-	for _, name := range clientDataClaimOrder {
+	known := make(map[string]struct{}, len(clientDataClaimNames))
+	for _, name := range clientDataClaimNames {
 		known[name] = struct{}{}
 	}
 	extra := map[string]json.RawMessage{}
@@ -584,7 +584,7 @@ func (data ClientData) Validate() error {
 			return fmt.Errorf("ServerAddress must be a URL, but got %v", data.ServerAddress)
 		}
 		if u.Host == "" || u.Port() == "" || u.Port() != data.ServerAddress[ind+1:] ||
-			(u.Scheme != "https" && u.Scheme != "http") {
+			(u.Scheme != schemeHTTPS && u.Scheme != schemeHTTP) {
 			return fmt.Errorf("ServerAddress is invalid: %v", data.ServerAddress)
 		}
 	} else if err := checkHostPort(data.ServerAddress); err != nil {
@@ -634,14 +634,21 @@ func (data ClientData) Validate() error {
 	return nil
 }
 
+// Schemes a server address that is a URL may have.
+const (
+	schemeHTTP  = "http"
+	schemeHTTPS = "https"
+)
+
 // maxClientText is the longest text in client data other than the encoded skin. Real ones are far
 // shorter.
 const maxClientText = 1024
 
 // checkLengths bounds texts before any is parsed, logged or kept.
 func (data ClientData) checkLengths() error {
+	deviceID := string(data.DeviceID)
 	for name, s := range map[string]string{
-		"CapeId": data.CapeID, "DeviceId": string(data.DeviceID), "DeviceModel": data.DeviceModel, "GameVersion": data.GameVersion,
+		"CapeId": data.CapeID, "DeviceId": deviceID, "DeviceModel": data.DeviceModel, "GameVersion": data.GameVersion,
 		"LanguageCode": data.LanguageCode, "PlatformOfflineId": data.PlatformOfflineID, "PlatformOnlineId": data.PlatformOnlineID,
 		"PlayFabId": data.PlayFabID, "SelfSignedId": data.SelfSignedID, "ServerAddress": data.ServerAddress, "SkinId": data.SkinID,
 		"SkinColor": data.SkinColour, "ArmSize": data.ArmSize, "SkinGeometryDataEngineVersion": data.SkinGeometryVersion,

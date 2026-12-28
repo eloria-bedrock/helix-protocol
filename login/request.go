@@ -18,6 +18,15 @@ import (
 	"github.com/google/uuid"
 )
 
+const (
+	// headerKey is the token header that holds the public key the token is signed with.
+	headerKey = "x5u"
+	// claimIdentityKey is the claim that holds the public key the next token of the chain is signed with.
+	claimIdentityKey = "identityPublicKey"
+	// issuerMojang is who issues the token of a player signed in to Xbox Live.
+	issuerMojang = "Mojang"
+)
+
 // chain holds a chain with claims, each with their own headers, payloads and signatures. Each claim holds
 // a public key used to verify other claims.
 type chain []string
@@ -289,7 +298,7 @@ func parseLegacyChain(chain []string, now time.Time) (IdentityData, *ecdsa.Publi
 	}
 
 	// The first token holds the client's public key in the x5u (it's self signed).
-	raw := tok.Headers[0].ExtraHeaders["x5u"]
+	raw := tok.Headers[0].ExtraHeaders[headerKey]
 	if err := parseAsKey(raw, key); err != nil {
 		return IdentityData{}, nil, false, fmt.Errorf("parse x5u: %w", err)
 	}
@@ -298,7 +307,7 @@ func parseLegacyChain(chain []string, now time.Time) (IdentityData, *ecdsa.Publi
 		identityClaims identityClaims
 		authenticated  bool
 	)
-	iss := "Mojang"
+	iss := issuerMojang
 
 	switch len(chain) {
 	case 1:
@@ -401,7 +410,7 @@ func parseFullClaim(claim string, key *ecdsa.PublicKey, v any) error {
 	if err := tok.Claims(key, v, &m); err != nil {
 		return fmt.Errorf("error verifying claims of token: %w", err)
 	}
-	newKey, present := m["identityPublicKey"]
+	newKey, present := m[claimIdentityKey]
 	if present {
 		if err := parseAsKey(newKey, key); err != nil {
 			return fmt.Errorf("error parsing identity public key: %w", err)
@@ -432,7 +441,7 @@ func Encode(loginChain string, data ClientData, key *ecdsa.PrivateKey, token str
 	keyData := MarshalPublicKey(&key.PublicKey)
 	tok, _ := jwt.ParseSigned(cert.Chain[0], []jose.SignatureAlgorithm{jose.ES384})
 
-	x5uData := tok.Headers[0].ExtraHeaders["x5u"]
+	x5uData := tok.Headers[0].ExtraHeaders[headerKey]
 	x5u, _ := x5uData.(string)
 	claims := jwt.Claims{
 		Expiry:    jwt.NewNumericDate(time.Now().Add(time.Hour * 6)),
@@ -440,7 +449,7 @@ func Encode(loginChain string, data ClientData, key *ecdsa.PrivateKey, token str
 	}
 
 	signer, _ := jose.NewSigner(jose.SigningKey{Key: key, Algorithm: jose.ES384}, &jose.SignerOptions{
-		ExtraHeaders: map[jose.HeaderKey]any{"x5u": keyData},
+		ExtraHeaders: map[jose.HeaderKey]any{headerKey: keyData},
 	})
 	firstJWT, _ := jwt.Signed(signer).Claims(identityPublicKeyClaims{
 		Claims:               claims,
@@ -491,7 +500,7 @@ func EncodeOffline(identityData IdentityData, data ClientData, key *ecdsa.Privat
 	}
 
 	signer, _ := jose.NewSigner(jose.SigningKey{Key: key, Algorithm: jose.ES384}, &jose.SignerOptions{
-		ExtraHeaders: map[jose.HeaderKey]any{"x5u": keyData},
+		ExtraHeaders: map[jose.HeaderKey]any{headerKey: keyData},
 	})
 
 	req := &request{AuthenticationType: 2}
@@ -570,13 +579,16 @@ func (tc tokenClaims) identityData() IdentityData {
 	}
 }
 
+// xuidNamespace comes before the XUID in what the identity UUID is the hash of.
+const xuidNamespace = "pocket-auth-1-xuid:"
+
 // identityFromXUID returns the UUID derived from the player's XUID claimed
 // from the new multiplayer token.
 func identityFromXUID(xuid string) uuid.UUID {
-	// See [github.com/google/uuid.NewHash], This takes 'pocket-auth-1-uuid:' as
+	// See [github.com/google/uuid.NewHash], This takes xuidNamespace as
 	// the name-space instead of UUID and uses the player's XUID to compute a v3 UUID.
 	hash := md5.New() //nolint:gosec // vanilla derives the identity UUID with MD5
-	hash.Write([]byte("pocket-auth-1-xuid:"))
+	hash.Write([]byte(xuidNamespace))
 	hash.Write([]byte(xuid))
 	s := hash.Sum(nil)
 	var id uuid.UUID
@@ -646,7 +658,7 @@ func MarshalPublicKey(key *ecdsa.PublicKey) string {
 func EncodeToken(token string, data ClientData, key *ecdsa.PrivateKey) ([]byte, error) {
 	signer, err := jose.NewSigner(
 		jose.SigningKey{Key: key, Algorithm: jose.ES384},
-		&jose.SignerOptions{ExtraHeaders: map[jose.HeaderKey]any{"x5u": MarshalPublicKey(&key.PublicKey)}},
+		&jose.SignerOptions{ExtraHeaders: map[jose.HeaderKey]any{headerKey: MarshalPublicKey(&key.PublicKey)}},
 	)
 	if err != nil {
 		return nil, fmt.Errorf("create signer: %w", err)

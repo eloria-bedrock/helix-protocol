@@ -82,11 +82,17 @@ type Conn struct {
 	// returned and pendingAll all of them, payload the reader over the packet being
 	// decoded and reader the decoder for the latest version: all reused, so reading
 	// allocates nothing but the packets themselves. Read side only.
-	batch      []byte
+	batch []byte
+	// batchSmall counts the batches read in a row that fit in maxKeptArena while batch
+	// is bigger, so a big buffer is dropped only once the big batches stop.
+	batchSmall int
 	pending    [][]byte
 	pendingAll [][]byte
 	payload    bytes.Reader
 	reader     *protocol.Reader
+	// rawIn is the event raw-in hooks get, reused for every packet read (read side
+	// only); rawOut the one raw-out hooks get, reused under omu.
+	rawIn, rawOut RawEvent
 	// reuse is ReusePackets as a set, and free the released packets by ID waiting to be
 	// read into again, under freeMu: Release is called from another goroutine.
 	reuse  map[uint32]bool
@@ -112,13 +118,14 @@ type Conn struct {
 	enc *packet.Encoder
 	// raw encodes one packet for the latest version, reused; under omu.
 	raw *packet.RawWriter
-	// arena holds every packet buffered since the last flush back to back, ends where
-	// each one stops, and buf the views of them handed to the encoder: all reused, so
-	// buffering a packet allocates nothing once they have grown. Under wmu.
-	arena  []byte
-	ends   []int
-	buf    [][]byte
-	closed bool
+	// arena is the body of the next batch: every packet buffered since the last flush,
+	// each after its length (packet.AppendBatchPacket), handed to the encoder as it is.
+	// Reused, so buffering a packet allocates nothing once it has grown. Under wmu.
+	arena []byte
+	// arenaSmall counts the flushes in a row that fit in maxKeptArena while arena is
+	// bigger, so a big buffer is dropped only once the big batches stop.
+	arenaSmall int
+	closed     bool
 
 	once sync.Once
 	done chan struct{}
@@ -209,11 +216,10 @@ func (c *Conn) EnableEncryption(key [32]byte) {
 func (c *Conn) readBatch() error {
 	clear(c.pendingAll)
 	batch, all, err := c.dec.DecodeAppend(c.batch[:0], c.pendingAll[:0])
-	if cap(batch) > maxKeptArena {
-		// One huge batch (a chunk burst) must not pin its memory for the whole session.
-		c.batch, c.pendingAll = nil, nil
-	} else {
+	if keepBuffer(len(batch), cap(batch), &c.batchSmall) {
 		c.batch, c.pendingAll = batch, all
+	} else {
+		c.batch, c.pendingAll = nil, nil
 	}
 	if err != nil {
 		c.pending = nil
@@ -490,10 +496,43 @@ func (c *Conn) writeRaw(b []byte) error {
 	if c.closed {
 		return ErrClosed
 	}
-	c.arena = append(c.arena, b...)
-	c.ends = append(c.ends, len(c.arena))
+	if need := len(c.arena) + len(b) + 5; need > cap(c.arena) && need > maxKeptArena/4 {
+		c.growArena(need)
+	}
+	c.arena = packet.AppendBatchPacket(c.arena, b)
 	return nil
 }
+
+// growArena gives the arena room for need bytes, taking a buffer from bigArenas when it
+// has one big enough, so connections streaming chunks in turn share a few big buffers
+// instead of each growing its own. The buffer outgrown is left to the GC: only buffers a
+// batch filled go to the pool, so it does not fill with the steps of a growth.
+func (c *Conn) growArena(need int) {
+	var next []byte
+	p, ok := bigArenas.Get().(*[]byte)
+	if ok && cap(*p) >= need {
+		next = *p
+	} else {
+		if ok {
+			bigArenas.Put(p) // too small here, still right for a smaller burst elsewhere
+		}
+		next = make([]byte, 0, max(need, 2*cap(c.arena), maxKeptArena*2))
+	}
+	c.arena = append(next[:0], c.arena...)
+}
+
+// releaseArena hands a big arena to bigArenas and leaves the Conn without one.
+func (c *Conn) releaseArena() {
+	if cap(c.arena) > maxKeptArena {
+		a := c.arena[:0]
+		bigArenas.Put(&a)
+	}
+	c.arena = nil
+}
+
+// bigArenas holds write buffers grown past maxKeptArena that their Conn let go. The GC
+// empties it, so it never pins memory for long.
+var bigArenas sync.Pool
 
 // Flush sends every buffered packet as one batch.
 func (c *Conn) Flush() error {
@@ -506,29 +545,44 @@ func (c *Conn) flushLocked() error {
 	if c.closed {
 		return ErrClosed
 	}
-	if len(c.ends) == 0 {
+	if len(c.arena) == 0 {
 		return nil
 	}
-	start := 0
-	for _, end := range c.ends {
-		c.buf = append(c.buf, c.arena[start:end:end])
-		start = end
-	}
-	err := c.enc.Encode(c.buf)
-	clear(c.buf)
-	c.buf, c.ends = c.buf[:0], c.ends[:0]
+	err := c.enc.EncodeBatch(c.arena)
+	used := len(c.arena)
 	c.arena = c.arena[:0]
-	if cap(c.arena) > maxKeptArena {
-		// One huge batch (a chunk burst) must not pin its memory for the whole session.
-		c.arena = nil
+	if !keepBuffer(used, cap(c.arena), &c.arenaSmall) {
+		c.releaseArena()
 	}
 	return err
 }
 
+// keepBuffer reports whether a reused buffer of capacity capacity, just filled to used
+// bytes, is kept for the next batch. A buffer up to maxKeptArena is always kept. A bigger
+// one is kept while big batches keep coming (a player streaming chunks fills it every
+// tick) and dropped after bigBufferIdle small batches in a row, so a burst does not pin
+// its memory for the whole session. small is the count of those small batches.
+func keepBuffer(used, capacity int, small *int) bool {
+	if capacity <= maxKeptArena || used > maxKeptArena {
+		*small = 0
+		return true
+	}
+	*small++
+	if *small < bigBufferIdle {
+		return true
+	}
+	*small = 0
+	return false
+}
+
+// bigBufferIdle is how many small batches in a row free a buffer grown past maxKeptArena:
+// about a second of ticks.
+const bigBufferIdle = 20
+
 // maxKeptArena is the largest buffer a Conn keeps between batches: room for a tick of
 // movement with hundreds of players in view (about 13 KB for 400) and the usual packets.
-// Bigger batches (chunks) use a buffer once and drop it, so hundreds of connections never
-// each hold a chunk burst's worth of memory.
+// A bigger buffer (chunks) is kept only while big batches keep coming (see keepBuffer), so
+// hundreds of idle connections never each hold a chunk burst's worth of memory.
 const maxKeptArena = 64 << 10
 
 func (c *Conn) flushLoop(d time.Duration) {

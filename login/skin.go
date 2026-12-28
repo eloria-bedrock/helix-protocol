@@ -11,9 +11,12 @@ import (
 	"github.com/helix-bedrock/protocol"
 )
 
-// pieceTypes maps the persona piece names of the login data to the numbers
+// armSizeSlim is the ArmSize of client data for a skin with slim arms; any other text means wide ones.
+const armSizeSlim = "slim"
+
+// pieceTypeNames maps the persona piece names of the login data to the numbers
 // sent on the wire, in the order of the protocol.PieceType constants.
-var pieceTypes = [...]string{
+var pieceTypeNames = [...]string{
 	"", "persona_skeleton", "persona_body", "persona_skin", "persona_bottom", "persona_feet", "persona_dress",
 	"persona_top", "persona_high_pants", "persona_hands", "persona_outerwear", "persona_facial_hair",
 	"persona_mouth", "persona_eyes", "persona_hair", "persona_hood", "persona_back", "persona_face_accessory",
@@ -52,7 +55,7 @@ func (data ClientData) Skin() (protocol.Skin, error) {
 	if s.SkinColour, err = hexColour(data.SkinColour, false); err != nil {
 		return s, fmt.Errorf("skin colour: %w", err)
 	}
-	if data.ArmSize == "slim" {
+	if data.ArmSize == armSizeSlim {
 		s.ArmSize = protocol.ArmSizeSlim
 	} else {
 		s.ArmSize = protocol.ArmSizeWide
@@ -70,7 +73,7 @@ func (data ClientData) Skin() (protocol.Skin, error) {
 	for _, p := range data.PersonaPieces {
 		pack, _ := uuid.Parse(p.PackID)
 		piece := protocol.PersonaPiece{PieceID: p.PieceID, PackID: pack, Default: p.Default, ProductID: p.ProductID, PieceType: protocol.PieceTypeUnsupported}
-		for t, name := range pieceTypes {
+		for t, name := range pieceTypeNames {
 			if name != "" && name == p.PieceType {
 				piece.PieceType = uint32(t) //nolint:gosec // small index
 			}

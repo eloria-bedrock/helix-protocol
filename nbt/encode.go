@@ -159,10 +159,10 @@ func (e *Encoder) encode(val reflect.Value, tagName string) error {
 		return e.Encoding.WriteInt64(e.w, val.Int())
 
 	case reflect.Float32:
-		return e.Encoding.WriteFloat32(e.w, float32(val.Float()))
+		return e.Encoding.WriteFloat32(e.w, noNaN(float32(val.Float())))
 
 	case reflect.Float64:
-		return e.Encoding.WriteFloat64(e.w, val.Float())
+		return e.Encoding.WriteFloat64(e.w, noNaN(val.Float()))
 
 	case reflect.Array:
 		switch val.Type().Elem().Kind() {
@@ -265,6 +265,15 @@ func (e *Encoder) encode(val reflect.Value, tagName string) error {
 		// Keys are written sorted: Bedrock's compounds are ordered maps, so
 		// this gives the same bytes BDS writes, and the same bytes on every
 		// call (BDS hashes some compounds).
+		if val.CanInterface() {
+			if m, ok := val.Interface().(map[string]any); ok {
+				if err := e.encodeAnyMap(m); err != nil {
+					return err
+				}
+				e.depth--
+				return e.w.WriteByte(byte(tagEnd))
+			}
+		}
 		keys := val.MapKeys()
 		slices.SortFunc(keys, func(a, b reflect.Value) int { return strings.Compare(a.String(), b.String()) })
 		for _, k := range keys {
@@ -278,13 +287,98 @@ func (e *Encoder) encode(val reflect.Value, tagName string) error {
 	return nil
 }
 
+// anyMapKeys is how many keys of a map[string]any encodeAnyMap sorts on the stack; a
+// bigger map sorts them in a slice from the heap.
+const anyMapKeys = 32
+
+// encodeAnyMap writes the entries of m, sorted by key, as the reflection path for maps
+// does, without boxing every key and value in a reflect.Value: compounds built as
+// map[string]any (block entities, item tags) are most of what is encoded. The end tag is
+// the caller's.
+func (e *Encoder) encodeAnyMap(m map[string]any) error {
+	var buf [anyMapKeys]string
+	keys := buf[:0]
+	for k := range m {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	for _, k := range keys {
+		if err := e.marshalAny(m[k], k); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// marshalAny writes v as a tag named tagName, as marshal does for reflect.ValueOf(v). The
+// common unnamed types are written directly; any other type, named types and Raw
+// included, goes through marshal.
+func (e *Encoder) marshalAny(v any, tagName string) error {
+	switch x := v.(type) {
+	case uint8:
+		if err := e.writeTag(tagByte, tagName); err != nil {
+			return err
+		}
+		return e.w.WriteByte(x)
+	case bool:
+		if err := e.writeTag(tagByte, tagName); err != nil {
+			return err
+		}
+		if x {
+			return e.w.WriteByte(1)
+		}
+		return e.w.WriteByte(0)
+	case int16:
+		if err := e.writeTag(tagInt16, tagName); err != nil {
+			return err
+		}
+		return e.Encoding.WriteInt16(e.w, x)
+	case int32:
+		if err := e.writeTag(tagInt32, tagName); err != nil {
+			return err
+		}
+		return e.Encoding.WriteInt32(e.w, x)
+	case int64:
+		if err := e.writeTag(tagInt64, tagName); err != nil {
+			return err
+		}
+		return e.Encoding.WriteInt64(e.w, x)
+	case float32:
+		if err := e.writeTag(tagFloat32, tagName); err != nil {
+			return err
+		}
+		return e.Encoding.WriteFloat32(e.w, noNaN(x))
+	case float64:
+		if err := e.writeTag(tagFloat64, tagName); err != nil {
+			return err
+		}
+		return e.Encoding.WriteFloat64(e.w, noNaN(x))
+	case string:
+		if err := e.writeTag(tagString, tagName); err != nil {
+			return err
+		}
+		return e.Encoding.WriteString(e.w, x)
+	case map[string]any:
+		if err := e.writeTag(tagStruct, tagName); err != nil {
+			return err
+		}
+		e.depth++
+		if err := e.encodeAnyMap(x); err != nil {
+			return err
+		}
+		e.depth--
+		return e.w.WriteByte(byte(tagEnd))
+	}
+	return e.marshal(reflect.ValueOf(v), tagName)
+}
+
 // writeStructValues writes the values of all struct fields of a reflect.Value (must be of struct type) to
 // the io.Writer of the encoder.
 func (e *Encoder) writeStructValues(val reflect.Value) error {
 	for i := 0; i < val.NumField(); i++ {
 		fieldType := val.Type().Field(i)
 		fieldValue := val.Field(i)
-		tag := fieldType.Tag.Get("nbt")
+		tag := fieldType.Tag.Get(structTag)
 		if fieldType.PkgPath != "" || tag == "-" {
 			// Either the PkgPath was not empty, meaning we're dealing with an unexported field, or the
 			// tag was '-', meaning we should skip it.
@@ -329,4 +423,13 @@ func (e *Encoder) writeTag(t tagType, tagName string) error {
 		return nil
 	}
 	return e.Encoding.WriteString(e.w, tagName)
+}
+
+// noNaN is x, or 0 when x is not a number. Float tags never hold NaN, written or read, as in
+// BDS.
+func noNaN[T float32 | float64](x T) T {
+	if math.IsNaN(float64(x)) {
+		return 0
+	}
+	return x
 }

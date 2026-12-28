@@ -43,7 +43,8 @@ go test -race ./...
   A packet the pool knows but cannot decode comes back from `ReadPacket` as a
   `*conn.DecodeError` with its ID and a copy of its raw payload, so a server can log it.
 - `version`: the `Protocol` interface; `conn` converts every packet through it.
-- `internal`: small shared helpers; `internal/hook` is the hook list.
+- `internal`: small shared helpers; `internal/hook` is the hook list, `internal/enumname`
+  the tables of enums the protocol writes as words (the schema generator reads them).
 - `internal/protodef` and `cmd/protodef`: generate a ProtoDef schema (minecraft-data's
   `protocol.json` format) from the `Marshal` methods. When a packet changes, run
   `go test ./internal/protodef`: it checks the schema against the Reader and Writer, and
@@ -51,6 +52,14 @@ go test -race ./...
   not edit it by hand: regenerate it with `go run ./cmd/protodef -o schema/protocol.json`
   in the same change, or leave it to the pull request the ProtoDef schema workflow
   opens after a push to `main` changes it.
+
+## No hard-coded values (strict)
+
+No raw strings, keys, IDs or numbers for things that have a name: use typed values, or one named
+constant in the package that owns them. Values belong to their type as fields and methods, come from
+the game data or a rule, and have one source; no copied code and no special cases. What a server
+owner may want to change goes in the config. Never add a new one, fix what you touch. Full rule:
+"No hard-coded values" in `../.github/AGENT_RULES.md`.
 
 ## Invariants: do not break these
 
