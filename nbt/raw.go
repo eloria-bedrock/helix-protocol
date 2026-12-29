@@ -105,7 +105,8 @@ func (r Raw) IsZero() bool {
 
 // writeRaw writes the payload of a Raw, copying its bytes when the encodings match. As any
 // other value, it is refused when it would go past the nesting limit where it is written, so
-// what is written can always be read back.
+// what is written can always be read back; in the saved encoding its compounds past the limit
+// are written empty instead.
 func (e *Encoder) writeRaw(r Raw) error {
 	if r.data == nil {
 		return errEmptyRaw
@@ -119,14 +120,18 @@ func (e *Encoder) writeRaw(r Raw) error {
 			}
 			r.reach = d.reach
 		}
-		if e.depth+r.reach > maximumNestingDepth {
+		if e.depth+r.reach <= maximumNestingDepth {
+			e.reach = max(e.reach, e.depth+r.reach)
+			if _, err := e.w.Write(r.data); err != nil {
+				return FailedWriteError{Op: "WriteRaw", Off: e.w.off, Err: err}
+			}
+			return nil
+		}
+		if _, saved := e.Encoding.(littleEndian); !saved {
 			return MaximumDepthReachedError{}
 		}
-		e.reach = max(e.reach, e.depth+r.reach)
-		if _, err := e.w.Write(r.data); err != nil {
-			return FailedWriteError{Op: "WriteRaw", Off: e.w.off, Err: err}
-		}
-		return nil
+		// In the saved encoding it is written value by value, so what goes past the limit is
+		// written empty (enterCompound).
 	}
 	v, err := r.Value()
 	if err != nil {
