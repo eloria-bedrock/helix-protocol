@@ -378,7 +378,7 @@ const maxFreePackets = 64
 
 // newPacket is a released packet of the ID to read into, or a new one.
 func (c *Conn) newPacket(id uint32, f func() packet.Packet) packet.Packet {
-	if !c.reuse[id] {
+	if !c.latest || !c.reuse[id] {
 		return f()
 	}
 	c.freeMu.Lock()
@@ -397,7 +397,7 @@ func (c *Conn) newPacket(id uint32, f func() packet.Packet) packet.Packet {
 // of Config.ReusePackets is cleared and read into again; any other is left to the
 // garbage collector. Nothing of it may be used afterwards. Safe from any goroutine.
 func (c *Conn) Release(pk packet.Packet) {
-	if pk == nil || !c.reuse[pk.ID()] {
+	if pk == nil || !c.latest || !c.reuse[pk.ID()] {
 		return
 	}
 	packet.Reset(pk)

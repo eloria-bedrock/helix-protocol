@@ -118,3 +118,38 @@ func TestLegacyTransport(t *testing.T) {
 		}
 	}
 }
+
+type legacyInput struct{ packet.PlayerAuthInput }
+
+type inputVersion struct{ version.Protocol }
+
+func (inputVersion) Packets(bool) packet.Pool {
+	return packet.Pool{packet.IDPlayerAuthInput: func() packet.Packet { return &legacyInput{} }}
+}
+
+func (inputVersion) ConvertToLatest(pk packet.Packet, _ version.Session) []packet.Packet {
+	if input, ok := pk.(*legacyInput); ok {
+		input.Tick++
+		return []packet.Packet{&input.PlayerAuthInput}
+	}
+	return []packet.Packet{pk}
+}
+
+func TestConvertedInputReuse(t *testing.T) {
+	a, b := memPair()
+	client := New(a, Config{})
+	srv := New(b, Config{ReusePackets: []uint32{packet.IDPlayerAuthInput}})
+	t.Cleanup(func() { _ = client.Close(); _ = srv.Close() })
+	srv.SetProtocol(inputVersion{version.Latest})
+	for tick := uint64(1); tick <= 2; tick++ {
+		send(t, client, &packet.PlayerAuthInput{Tick: tick, InputData: protocol.NewInputFlags(packet.InputFlagCount)})
+		pk, err := srv.ReadPacket()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if input, ok := pk.(*packet.PlayerAuthInput); !ok || input.Tick != tick+1 {
+			t.Fatalf("tick %d bypassed legacy decoding", tick)
+		}
+		srv.Release(pk)
+	}
+}
