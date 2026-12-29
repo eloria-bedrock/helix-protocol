@@ -132,3 +132,69 @@ func (d *Decoder) skipBytes(n int64, op string) error {
 	}
 	return nil
 }
+
+// flatFrame is a list or compound skipFlat is inside: a compound when left is negative, else
+// a list with left elements of type elem still to read.
+type flatFrame struct {
+	elem tagType
+	left int32
+}
+
+// skipFlat reads past the payload of a tag of type t of any depth without going deeper on
+// the call stack, keeping the lists and compounds it is in on a stack of its own.
+func (d *Decoder) skipFlat(t tagType) error {
+	var stack []flatFrame
+	for {
+		switch t {
+		case tagStruct:
+			stack = append(stack, flatFrame{left: -1})
+		case tagSlice:
+			b, err := d.r.ReadByte()
+			if err != nil {
+				return BufferOverrunError{Op: "SkipList"}
+			}
+			elem := tagType(b)
+			if !elem.IsValid() {
+				return UnknownTagError{Off: d.r.off, TagType: elem, Op: "SkipList"}
+			}
+			n, err := d.Encoding.Int32(d.r)
+			if err != nil {
+				return err
+			}
+			if n < 0 || elem == tagEnd && n != 0 {
+				return BufferOverrunError{Op: "SkipList"}
+			}
+			stack = append(stack, flatFrame{elem: elem, left: n})
+		default:
+			if err := d.skipPayload(t); err != nil {
+				return err
+			}
+		}
+		// The next tag to read past, or done when the stack is empty.
+		for {
+			if len(stack) == 0 {
+				return nil
+			}
+			top := &stack[len(stack)-1]
+			if top.left < 0 {
+				next, _, err := d.readTag()
+				if err != nil {
+					return err
+				}
+				if next == tagEnd {
+					stack = stack[:len(stack)-1]
+					continue
+				}
+				t = next
+				break
+			}
+			if top.left == 0 {
+				stack = stack[:len(stack)-1]
+				continue
+			}
+			top.left--
+			t = top.elem
+			break
+		}
+	}
+}

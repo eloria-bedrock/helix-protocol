@@ -19,6 +19,10 @@ type Raw struct {
 	t    tagType
 	enc  Encoding
 	data []byte
+	// reach is how deep the value goes, as an Encoder's reach, when known: a Raw from
+	// RawList is measured when it is written.
+	reach   int
+	reached bool
 }
 
 var rawType = reflect.TypeOf(Raw{})
@@ -49,7 +53,7 @@ func MarshalRaw(v any, encoding Encoding) (Raw, error) {
 		return Raw{}, err
 	}
 	// An exact copy: a buffer grown by doubling holds up to twice the bytes.
-	return Raw{t: t, enc: encoding, data: bytes.Clone(b.Bytes())}, nil
+	return Raw{t: t, enc: encoding, data: bytes.Clone(b.Bytes()), reach: e.reach, reached: true}, nil
 }
 
 // Value decodes the Raw as Unmarshal into an any would: maps for compounds, []any for lists.
@@ -99,12 +103,26 @@ func (r Raw) IsZero() bool {
 	return r.data == nil
 }
 
-// writeRaw writes the payload of a Raw, copying its bytes when the encodings match.
+// writeRaw writes the payload of a Raw, copying its bytes when the encodings match. As any
+// other value, it is refused when it would go past the nesting limit where it is written, so
+// what is written can always be read back.
 func (e *Encoder) writeRaw(r Raw) error {
 	if r.data == nil {
 		return errEmptyRaw
 	}
 	if r.enc == e.Encoding {
+		if !r.reached {
+			// Measured by reading past it.
+			d := &Decoder{Encoding: r.enc, r: newOffsetReader(bytes.NewBuffer(r.data))}
+			if err := d.skipPayload(r.t); err != nil {
+				return err
+			}
+			r.reach = d.reach
+		}
+		if e.depth+r.reach > maximumNestingDepth {
+			return MaximumDepthReachedError{}
+		}
+		e.reach = max(e.reach, e.depth+r.reach)
 		if _, err := e.w.Write(r.data); err != nil {
 			return FailedWriteError{Op: "WriteRaw", Off: e.w.off, Err: err}
 		}

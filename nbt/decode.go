@@ -24,6 +24,9 @@ type Decoder struct {
 
 	r     *offsetReader
 	depth int
+	// reach is one more than the deepest depth a tag was read at, past the limit when
+	// something was read past there (as Encoder's reach).
+	reach int
 	// skip, when set, names tags of compounds decoded into maps that are read past and left
 	// out (Raw.ValueWithout).
 	skip func(name string) bool
@@ -542,11 +545,37 @@ func (d *Decoder) populateFields(val reflect.Value, m map[string]reflect.Value) 
 	}
 }
 
-// tag reads a tag from the decoder, and its name if the tag type is not a TAG_End.
+// tag reads a tag from the decoder, and its name if the tag type is not a TAG_End. Past the
+// nesting limit it fails, except in the saved encoding (LittleEndian): what a server wrote to
+// disk is read as far as it goes, so a compound there holds none of its tags and the rest of
+// the record is kept, rather than one value too deep losing all of it.
 func (d *Decoder) tag() (t tagType, tagName string, err error) {
 	if d.depth >= maximumNestingDepth {
+		if _, saved := d.Encoding.(littleEndian); saved {
+			return d.endPastDepth()
+		}
 		return 0, "", MaximumDepthReachedError{}
 	}
+	d.reach = max(d.reach, d.depth+1)
+	return d.readTag()
+}
+
+// endPastDepth reads past the tags of a compound past the nesting limit, to its end.
+func (d *Decoder) endPastDepth() (tagType, string, error) {
+	d.reach = maximumNestingDepth + 1
+	for {
+		t, _, err := d.readTag()
+		if err != nil || t == tagEnd {
+			return t, "", err
+		}
+		if err := d.skipFlat(t); err != nil {
+			return 0, "", err
+		}
+	}
+}
+
+// readTag reads a tag's type, and its name if the tag type is not a TAG_End.
+func (d *Decoder) readTag() (t tagType, tagName string, err error) {
 	if d.r.off >= maximumNetworkOffset && d.Encoding == NetworkLittleEndian {
 		return 0, "", MaximumBytesReadError{}
 	}
