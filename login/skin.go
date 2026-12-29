@@ -14,6 +14,10 @@ import (
 // armSizeSlim is the ArmSize of client data for a skin with slim arms; any other text means wide ones.
 const armSizeSlim = "slim"
 
+// noEngineVersion is the geometry engine version of client data whose own is missing or not base64, as the
+// game reads it.
+const noEngineVersion = "0.0.0"
+
 // pieceTypeNames maps the persona piece names of the login data to the numbers
 // sent on the wire, in the order of the protocol.PieceType constants.
 var pieceTypeNames = [...]string{
@@ -26,14 +30,15 @@ var pieceTypeNames = [...]string{
 
 // Skin returns the skin in the client data in the form other players are
 // sent it (PlayerList, PlayerSkin). Images and JSON are decoded from base64;
-// a field that does not decode is an error.
+// a field that does not decode is an error, but for the geometry engine version,
+which is then "0.0.0".
 func (data ClientData) Skin() (protocol.Skin, error) {
 	s := protocol.Skin{
 		SkinID: data.SkinID, CapeID: data.CapeID,
 		SkinImageWidth: uint32(max(data.SkinImageWidth, 0)), SkinImageHeight: uint32(max(data.SkinImageHeight, 0)), //nolint:gosec // clamped
 		CapeImageWidth: uint32(max(data.CapeImageWidth, 0)), CapeImageHeight: uint32(max(data.CapeImageHeight, 0)), //nolint:gosec // clamped
 		PremiumSkin: data.PremiumSkin, PersonaSkin: data.PersonaSkin, PersonaCapeOnClassicSkin: data.CapeOnClassicSkin,
-		GeometryDataEngineVersion: []byte(data.SkinGeometryVersion), Trusted: data.TrustedSkin,
+		GeometryDataEngineVersion: engineVersion(data.SkinGeometryVersion), Trusted: data.TrustedSkin,
 		OverrideAppearance: true, ProfileHash: data.ProfileHash,
 	}
 	var err error
@@ -90,6 +95,15 @@ func (data ClientData) Skin() (protocol.Skin, error) {
 		s.PieceTintColours = append(s.PieceTintColours, tint)
 	}
 	return s, nil
+}
+
+// engineVersion decodes the geometry engine version. Clients refuse a persona whose version is not one.
+func engineVersion(s string) []byte {
+	v, err := base64.StdEncoding.DecodeString(s)
+	if err != nil || len(v) == 0 {
+		return []byte(noEngineVersion)
+	}
+	return v
 }
 
 // hexColour parses "#RRGGBB" or, with argb, "#AARRGGBB". "#0" and an empty
