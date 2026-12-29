@@ -31,7 +31,7 @@ var pieceTypeNames = [...]string{
 // Skin returns the skin in the client data in the form other players are
 // sent it (PlayerList, PlayerSkin). Images and JSON are decoded from base64;
 // a field that does not decode is an error, but for the geometry engine version,
-which is then "0.0.0".
+// which is then "0.0.0".
 func (data ClientData) Skin() (protocol.Skin, error) {
 	s := protocol.Skin{
 		SkinID: data.SkinID, CapeID: data.CapeID,
