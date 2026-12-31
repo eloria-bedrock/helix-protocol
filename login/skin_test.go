@@ -31,6 +31,12 @@ func TestSkin(t *testing.T) {
 	if c := s.PieceTintColours[0].Colours[0]; c.A != 0xff || c.R != 0xa1 {
 		t.Fatalf("tint %v", c)
 	}
+	for sent, want := range map[string]string{base64.StdEncoding.EncodeToString([]byte("1.14.0")): "1.14.0", "1.14.0": noEngineVersion, "": noEngineVersion} {
+		d.SkinGeometryVersion = sent
+		if s, err := d.Skin(); err != nil || string(s.GeometryDataEngineVersion) != want {
+			t.Errorf("engine version %q is read as %q, want %q (%v)", sent, s.GeometryDataEngineVersion, want, err)
+		}
+	}
 	d.SkinData = "!"
 	if _, err := d.Skin(); err == nil {
 		t.Fatal("bad base64 accepted")

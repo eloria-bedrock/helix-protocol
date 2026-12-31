@@ -18,6 +18,9 @@ type Encoder struct {
 
 	w     *offsetWriter
 	depth int
+	// reach is one more than the deepest depth a tag was written at: how deep what was
+	// written goes.
+	reach int
 }
 
 // NewEncoder returns a new encoder for the output stream writer passed.
@@ -250,7 +253,9 @@ func (e *Encoder) encode(val reflect.Value, tagName string) error {
 		e.depth--
 
 	case reflect.Struct:
-		e.depth++
+		if past, err := e.enterCompound(); past || err != nil {
+			return err
+		}
 		if err := e.writeStructValues(val); err != nil {
 			return err
 		}
@@ -258,7 +263,9 @@ func (e *Encoder) encode(val reflect.Value, tagName string) error {
 		return e.w.WriteByte(byte(tagEnd))
 
 	case reflect.Map:
-		e.depth++
+		if past, err := e.enterCompound(); past || err != nil {
+			return err
+		}
 		if val.Type().Key().Kind() != reflect.String {
 			return IncompatibleTypeError{Type: val.Type(), ValueName: tagName}
 		}
@@ -362,7 +369,9 @@ func (e *Encoder) marshalAny(v any, tagName string) error {
 		if err := e.writeTag(tagStruct, tagName); err != nil {
 			return err
 		}
-		e.depth++
+		if past, err := e.enterCompound(); past || err != nil {
+			return err
+		}
 		if err := e.encodeAnyMap(x); err != nil {
 			return err
 		}
@@ -410,11 +419,31 @@ func (e *Encoder) writeStructValues(val reflect.Value) error {
 	return nil
 }
 
+// enterCompound goes one deeper into a compound's payload. A decoder reads at least the end
+// tag there, so a compound is refused where its end tag could not be read back, except in
+// the saved encoding (LittleEndian): there, as a decoder reads one, it is written empty and
+// past is true, its end tag written, so the rest of the record is kept. The caller then
+// writes nothing more of it.
+func (e *Encoder) enterCompound() (past bool, err error) {
+	e.depth++
+	if e.depth >= maximumNestingDepth {
+		if _, saved := e.Encoding.(littleEndian); saved {
+			e.depth--
+			e.reach = maximumNestingDepth
+			return true, e.w.WriteByte(byte(tagEnd))
+		}
+		return false, MaximumDepthReachedError{}
+	}
+	e.reach = max(e.reach, e.depth+1)
+	return false, nil
+}
+
 // writeTag writes a single tag to the io.Writer held by the Encoder. The tag type and the name are written.
 func (e *Encoder) writeTag(t tagType, tagName string) error {
 	if e.depth >= maximumNestingDepth {
 		return MaximumDepthReachedError{}
 	}
+	e.reach = max(e.reach, e.depth+1)
 	if err := e.w.WriteByte(byte(t)); err != nil {
 		return err
 	}
